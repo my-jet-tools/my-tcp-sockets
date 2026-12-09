@@ -4,6 +4,10 @@ use std::time::Duration;
 use rust_extensions::{AppStates, Logger};
 use tokio::sync::Mutex;
 
+use crate::tcp_connection::{
+    assert_max_send_payload_size, TcpConnectionOptions, DEFAULT_MAX_SEND_PAYLOAD_SIZE,
+    DEFAULT_SEND_TIMEOUT,
+};
 use crate::{SocketEventCallback, TcpSocketSerializer};
 use crate::{
     TcpClientSocketSettings, TcpContract, TcpSerializerFactory, TcpSerializerState,
@@ -11,9 +15,6 @@ use crate::{
 };
 
 use super::TcpConnectionHolder;
-
-const DEFAULT_MAX_SEND_PAYLOAD_SIZE: usize = 1024 * 1024 * 3;
-const DEFAULT_SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub struct TcpClientInner {
@@ -24,10 +25,22 @@ pub struct TcpClientInner {
     pub seconds_to_ping: usize,
     pub disconnect_timeout: Duration,
     pub connect_timeout: Duration,
+    pub max_send_buffer_size: Option<usize>,
     pub threads_statistics: Arc<ThreadsStatistics>,
     pub settings: Arc<dyn TcpClientSocketSettings + Send + Sync + 'static>,
     tcp_connection_holder: Arc<TcpConnectionHolder>, //todo!("TcpConnectionHolder cases")
    
+}
+
+impl TcpClientInner {
+    pub(crate) fn connection_options(&self) -> TcpConnectionOptions {
+        TcpConnectionOptions {
+            send_timeout: self.send_timeout,
+            max_send_payload_size: self.max_send_payload_size,
+            dead_disconnect_timeout: Some(self.disconnect_timeout),
+            max_send_buffer_size: self.max_send_buffer_size,
+        }
+    }
 }
 
 pub struct TcpClient {
@@ -50,6 +63,7 @@ impl TcpClient {
                 max_send_payload_size: DEFAULT_MAX_SEND_PAYLOAD_SIZE,
                 send_timeout: DEFAULT_SEND_TIMEOUT,
                 connect_timeout: Duration::from_secs(10),
+                max_send_buffer_size: None,
                 threads_statistics: Arc::new(ThreadsStatistics::default()),
                 settings,
                 tcp_connection_holder: Arc::new(TcpConnectionHolder::new()),
@@ -78,6 +92,28 @@ impl TcpClient {
 
     pub fn set_reconnect_timeout(mut self, re_connect_timeout: Duration) -> Self {
         self.inner.re_connect_timeout = re_connect_timeout;
+        self
+    }
+
+    /// Timeout of one write to the socket; the connection is closed when it runs out.
+    /// Default: 30 s.
+    pub fn set_send_timeout(mut self, send_timeout: Duration) -> Self {
+        self.inner.send_timeout = send_timeout;
+        self
+    }
+
+    /// The most bytes written to the socket at once. Default: 3 MiB. Panics on 0.
+    pub fn set_max_send_payload_size(mut self, max_send_payload_size: usize) -> Self {
+        assert_max_send_payload_size(max_send_payload_size);
+        self.inner.max_send_payload_size = max_send_payload_size;
+        self
+    }
+
+    /// The most bytes the connection may hold queued by `send*` and not yet written to the
+    /// socket. When a send goes over it, the connection is closed, a warning is logged and
+    /// the send returns 0; the client then reconnects. `None` - no limit. Default: `None`.
+    pub fn set_max_send_buffer_size(mut self, max_send_buffer_size: Option<usize>) -> Self {
+        self.inner.max_send_buffer_size = max_send_buffer_size;
         self
     }
 

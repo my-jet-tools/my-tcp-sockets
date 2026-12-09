@@ -6,13 +6,15 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use rust_extensions::{Logger, TaskCompletion};
 use rust_extensions::{background_executor::BackgroundExecutor, date_time::DateTimeAsMicroseconds};
+use tokio::sync::Notify;
 
 use crate::{
     ConnectionId, MaybeTlsWriteStream, SocketAddress,  TcpSerializerState, TcpSocketSerializer
 };
 
 use super::{
-    TcpConnectionAbstraction, TcpConnectionInner, TcpConnectionStream,
+    AtomicOptionalDuration, TcpConnectionAbstraction, TcpConnectionInner, TcpConnectionOptions,
+    TcpConnectionStream,
 };
 
 #[derive(Debug)]
@@ -99,7 +101,9 @@ where
     inner: Arc<TcpConnectionInner<TContract, TSerializer, TSerializationMetadata>>,
     pub (crate) next_packet_synch: NextPacketSyncList<TContract>,
     pub addr: Option<SocketAddress>,
-    pub dead_disconnect_timeout: Duration,
+    dead_disconnect_timeout: AtomicOptionalDuration,
+    /// Woken by `set_dead_disconnect_timeout`, so the read in progress picks up the new value.
+    dead_disconnect_timeout_changed: Notify,
     pub logger: Arc<dyn Logger + Send + Sync + 'static>,
     pub threads_statistics: Arc<crate::ThreadsStatistics>,
     pub background_executor: Arc<BackgroundExecutor>,
@@ -125,11 +129,42 @@ impl<
         serializer: TSerializer,
         serializer_state: TSerializerState,
     ) -> Self {
+        let options = TcpConnectionOptions {
+            send_timeout,
+            max_send_payload_size,
+            dead_disconnect_timeout: Some(dead_disconnect_timeout),
+            max_send_buffer_size: None,
+        };
+
+        Self::new_with_options(
+            master_socket_name,
+            socket,
+            id,
+            addr,
+            logger,
+            options,
+            threads_statistics,
+            serializer,
+            serializer_state,
+        )
+    }
+
+    pub(crate) fn new_with_options(
+        master_socket_name: Arc<String>,
+        socket: Option<MaybeTlsWriteStream>,
+        id: ConnectionId,
+        addr: Option<SocketAddress>,
+        logger: Arc<dyn Logger + Send + Sync + 'static>,
+        options: TcpConnectionOptions,
+        threads_statistics: Arc<crate::ThreadsStatistics>,
+        serializer: TSerializer,
+        serializer_state: TSerializerState,
+    ) -> Self {
         let connection_stream = TcpConnectionStream::new(
             id,
             socket,
             logger.clone(),
-            send_timeout,
+            options.send_timeout,
             master_socket_name.clone(),
         );
 
@@ -138,15 +173,17 @@ impl<
             logger.clone(),
         ));
 
-        let inner = Arc::new(TcpConnectionInner::new(
+        let mut inner = TcpConnectionInner::new(
             connection_stream,
-            max_send_payload_size,
+            options.max_send_payload_size,
             logger.clone(),
             threads_statistics.clone(),
             Arc::downgrade(&background_executor),
             serializer,
             serializer_state,
-        ));
+        );
+        inner.max_send_buffer_size = options.max_send_buffer_size;
+        let inner = Arc::new(inner);
 
         threads_statistics.connections_objects.increase();
 
@@ -159,7 +196,8 @@ impl<
             inner,
             logger,
             addr,
-            dead_disconnect_timeout,
+            dead_disconnect_timeout: AtomicOptionalDuration::new(options.dead_disconnect_timeout),
+            dead_disconnect_timeout_changed: Notify::new(),
             threads_statistics,
             background_executor,
             next_packet_synch: Default::default()
@@ -259,11 +297,51 @@ impl<
     }
 
     pub fn is_dead(&self, now: DateTimeAsMicroseconds) -> bool {
+        let Some(dead_disconnect_timeout) = self.dead_disconnect_timeout.get() else {
+            return false;
+        };
+
         let silence_duration = now
             .duration_since(self.inner.statistics.last_receive_moment.as_date_time())
             .as_positive_or_zero();
 
-        silence_duration > self.dead_disconnect_timeout
+        silence_duration > dead_disconnect_timeout
+    }
+
+    /// Silence after which the connection is closed. `None` - never: the application
+    /// watches the peer itself.
+    pub fn get_dead_disconnect_timeout(&self) -> Option<Duration> {
+        self.dead_disconnect_timeout.get()
+    }
+
+    /// Changes the silence timeout of this connection: for the read in progress, the reads
+    /// after it and `is_dead`. Callable from any task. The read in progress counts it from
+    /// its own start, `is_dead` from the last received packet, so a timeout shorter than the
+    /// silence so far closes the connection at once.
+    pub fn set_dead_disconnect_timeout(&self, value: Option<Duration>) {
+        self.dead_disconnect_timeout.set(value);
+        self.dead_disconnect_timeout_changed.notify_waiters();
+    }
+
+    pub(crate) fn dead_disconnect_timeout_changed(&self) -> tokio::sync::futures::Notified<'_> {
+        self.dead_disconnect_timeout_changed.notified()
+    }
+
+    /// Bytes taken by `send*` and not yet written to the socket: the queue and the part of
+    /// the chunk being written right now. 0 once the connection is closed.
+    pub fn pending_send_bytes(&self) -> usize {
+        self.inner.pending_send_bytes()
+    }
+
+    /// Returns once `pending_send_bytes() < bytes`, or once the connection is closed.
+    /// Woken by every write to the socket, not by a timer. Cancel-safe.
+    /// `bytes = 0` waits for the close only: use 1 to wait until everything is written.
+    pub async fn wait_send_buffer_below(&self, bytes: usize) {
+        self.inner.wait_send_buffer_below(bytes).await
+    }
+
+    pub(crate) async fn wait_until_closed(&self) {
+        self.inner.wait_until_closed().await
     }
 
     pub fn update_incoming_packet_to_state(&self, contract: &TContract) {

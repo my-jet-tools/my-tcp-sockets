@@ -1,5 +1,7 @@
 mod tcp_server;
 pub use tcp_server::TcpServer;
+mod tcp_server_builder;
+pub use tcp_server_builder::TcpServerBuilder;
 
 mod accept_tcp_connections_loop;
 use accept_tcp_connections_loop::*;

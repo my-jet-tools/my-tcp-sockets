@@ -3,7 +3,7 @@ pub mod tcp_connection;
 mod tcp_server;
 mod tcp_socket_serializer;
 mod types;
-pub use tcp_server::TcpServer;
+pub use tcp_server::{TcpServer, TcpServerBuilder};
 mod socket_event_callback;
 mod tcp_sockets_settings;
 

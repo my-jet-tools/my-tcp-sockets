@@ -20,3 +20,5 @@ mod one_second_metric;
 pub use one_second_metric::*;
 mod tcp_connection_abstraction;
 pub use tcp_connection_abstraction::*;
+mod tcp_connection_options;
+pub(crate) use tcp_connection_options::*;

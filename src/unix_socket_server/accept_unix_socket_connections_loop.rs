@@ -4,6 +4,7 @@ use rust_extensions::{ApplicationStates, Logger};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
+    tcp_connection::TcpConnectionOptions,
     SocketEventCallback, TcpContract, TcpSerializerFactory, TcpSerializerState,
     TcpSocketSerializer, ThreadsStatistics,
 };
@@ -18,8 +19,7 @@ pub async fn accept_unix_socket_connections_loop<
     unix_socket_addr: Arc<String>,
     socket_callback: TSocketCallback,
     context_name: Arc<String>,
-    max_send_payload_size: usize,
-    send_timeout: Duration,
+    connection_options: TcpConnectionOptions,
     app_states: Arc<dyn ApplicationStates + Send + Sync + 'static>,
     logger: Arc<dyn Logger + Send + Sync + 'static>,
     threads_statistics: Arc<ThreadsStatistics>,
@@ -87,8 +87,7 @@ pub async fn accept_unix_socket_connections_loop<
                         connection_id,
                         socket_addr,
                         &threads_statistics,
-                        max_send_payload_size,
-                        send_timeout,
+                        connection_options,
                         serializer_metadata_factory,
                     )
                     .await;

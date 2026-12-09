@@ -1,34 +1,40 @@
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc};
 
 use rust_extensions::{ApplicationStates, Logger};
 
 use crate::{
-    SocketEventCallback, TcpContract, TcpSerializerFactory, TcpSerializerState,
-    TcpSocketSerializer, ThreadsStatistics,
+    tcp_connection::TcpConnectionOptions, SocketEventCallback, TcpContract, TcpSerializerFactory,
+    TcpSerializerState, TcpSocketSerializer, ThreadsStatistics,
 };
 
-//use super::ConnectionsList;
-
-const DEFAULT_MAX_SEND_PAYLOAD_SIZE: usize = 1024 * 1024 * 3;
-const DEFAULT_SEND_TIMEOUT: Duration = Duration::from_secs(30);
-
-
+use super::TcpServerBuilder;
 
 pub struct TcpServer {
     addr: SocketAddr,
     name: Arc<String>,
-    max_send_payload_size: usize,
-    send_timeout: Duration,
+    connection_options: TcpConnectionOptions,
     pub threads_statistics: Arc<ThreadsStatistics>,
 }
 
 impl TcpServer {
+    /// A server with the default settings: see [`TcpServerBuilder`].
     pub fn new(name: String, addr: SocketAddr) -> Self {
+        Self::builder(name, addr).build()
+    }
+
+    pub fn builder(name: impl Into<String>, addr: SocketAddr) -> TcpServerBuilder {
+        TcpServerBuilder::new(name.into(), addr)
+    }
+
+    pub(crate) fn from_builder(
+        name: String,
+        addr: SocketAddr,
+        connection_options: TcpConnectionOptions,
+    ) -> Self {
         Self {
             name: Arc::new(name),
             addr,
-            max_send_payload_size: DEFAULT_MAX_SEND_PAYLOAD_SIZE,
-            send_timeout: DEFAULT_SEND_TIMEOUT,
+            connection_options,
             threads_statistics: Arc::new(ThreadsStatistics::default()),
         }
     }
@@ -59,8 +65,7 @@ impl TcpServer {
             self.addr,
             socket_callback,
             self.name.clone(),
-            self.max_send_payload_size,
-            self.send_timeout,
+            self.connection_options,
             app_states,
             logger,
             threads_statistics,

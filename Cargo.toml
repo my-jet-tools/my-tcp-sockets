@@ -27,3 +27,6 @@ tokio = { version = "*", features = [
 async-trait = "*"
 futures = "*"
 parking_lot = "*"
+
+[dev-dependencies]
+tokio = { version = "*", features = ["macros", "rt-multi-thread"] }

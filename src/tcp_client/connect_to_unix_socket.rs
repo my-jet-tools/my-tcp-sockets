@@ -69,20 +69,17 @@ where
     let (read_socket, write_socket) = unix_socket.into_split();
 
     let connection = Arc::new(
-        TcpSocketConnection::new(
+        TcpSocketConnection::new_with_options(
             inner.name.clone(),
             Some(write_socket.into()),
             connection_id,
             None,
             logger.clone(),
-            inner.max_send_payload_size,
-            inner.send_timeout,
-            inner.disconnect_timeout,
+            inner.connection_options(),
             inner.threads_statistics.clone(),
             serializer_factory.create_serializer().await,
             serializer_factory.create_serializer_state().await,
-        )
-        .await,
+        ),
     );
 
     super::handle_new_connection(

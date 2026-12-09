@@ -1,4 +1,4 @@
-use std::{panic::AssertUnwindSafe, sync::Arc};
+use std::{future::Future, panic::AssertUnwindSafe, pin::pin, sync::Arc, task::Poll, time::Duration};
 use futures::FutureExt;
 use rust_extensions::{date_time::DateTimeAsMicroseconds, Logger};
 
@@ -114,20 +114,22 @@ where
 
     let read_future = read_serializer.deserialize(socket_reader, meta_data);
 
-    let read_result = tokio::time::timeout(connection.dead_disconnect_timeout, read_future).await;
+    let contract = match read_while_alive(connection, read_future).await {
+        Ok(read_result) => read_result?,
+        Err(ReadStopped::Timeout(timeout)) => {
+            connection.logger.write_debug_info(
+                "read_loop".to_string(),
+                format!("Read timeout {:?}", timeout),
+                Some(connection.get_log_context().await),
+            );
 
-    if read_result.is_err() {
-        connection.logger.write_debug_info(
-            "read_loop".to_string(),
-            format!("Read timeout {:?}", connection.dead_disconnect_timeout),
-            Some(connection.get_log_context().await),
-        );
-
-        connection.disconnect().await;
-        return Err(ReadingTcpContractFail::Timeout);
-    }
-
-    let contract = read_result.unwrap()?;
+            connection.disconnect().await;
+            return Err(ReadingTcpContractFail::Timeout);
+        }
+        Err(ReadStopped::ConnectionClosed) => {
+            return Err(ReadingTcpContractFail::SocketDisconnected);
+        }
+    };
 
     if contract.is_pong() {
         connection.statistics().update_ping_pong_statistic();
@@ -143,6 +145,71 @@ where
         .update(DateTimeAsMicroseconds::now());
 
     Ok(contract)
+}
+
+enum ReadStopped {
+    Timeout(Duration),
+    ConnectionClosed,
+}
+
+/// Awaits `read` until the connection is closed or the read lasts longer than the dead
+/// disconnect timeout. `set_dead_disconnect_timeout` wakes it, and the deadline is counted
+/// again from the start of this read, so the new value applies to the read in progress.
+async fn read_while_alive<TContract, TSerializer, TSerializationMetadata, TResult>(
+    connection: &TcpSocketConnection<TContract, TSerializer, TSerializationMetadata>,
+    read: impl Future<Output = TResult>,
+) -> Result<TResult, ReadStopped>
+where
+    TContract: TcpContract + Send + Sync + 'static,
+    TSerializer: Send + Sync + 'static + TcpSocketSerializer<TContract, TSerializationMetadata>,
+    TSerializationMetadata: TcpSerializerState<TContract> + Send + Sync + 'static,
+{
+    let started = tokio::time::Instant::now();
+    let mut read = pin!(read);
+    let mut closed = pin!(connection.wait_until_closed());
+
+    loop {
+        // Created before the timeout is read, so a change right after it is not missed.
+        let mut timeout_changed = pin!(connection.dead_disconnect_timeout_changed());
+        let timeout = connection.get_dead_disconnect_timeout();
+        let mut deadline =
+            pin!(timeout.map(|timeout| tokio::time::sleep_until(started + timeout)));
+
+        let step = std::future::poll_fn(|cx| {
+            if let Poll::Ready(result) = read.as_mut().poll(cx) {
+                return Poll::Ready(ReadStep::Read(result));
+            }
+
+            if closed.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(ReadStep::Stopped(ReadStopped::ConnectionClosed));
+            }
+
+            if let (Some(deadline), Some(timeout)) = (deadline.as_mut().as_pin_mut(), timeout) {
+                if deadline.poll(cx).is_ready() {
+                    return Poll::Ready(ReadStep::Stopped(ReadStopped::Timeout(timeout)));
+                }
+            }
+
+            if timeout_changed.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(ReadStep::TimeoutChanged);
+            }
+
+            Poll::Pending
+        })
+        .await;
+
+        match step {
+            ReadStep::Read(result) => return Ok(result),
+            ReadStep::Stopped(stopped) => return Err(stopped),
+            ReadStep::TimeoutChanged => continue,
+        }
+    }
+}
+
+enum ReadStep<TResult> {
+    Read(TResult),
+    Stopped(ReadStopped),
+    TimeoutChanged,
 }
 
 pub async fn execute_on_connected<TContract, TSerializer, TSerializationMetadata, TSocketCallback>(

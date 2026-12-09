@@ -1,11 +1,11 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use rust_extensions::Logger;
 use tokio::net::{unix::SocketAddr, UnixStream};
 
 use crate::{
     socket_reader::SocketReaderTcpStream,
-    tcp_connection::{TcpSocketConnection, TcpThreadStatus},
+    tcp_connection::{TcpConnectionOptions, TcpSocketConnection, TcpThreadStatus},
     ConnectionId, SocketEventCallback, TcpContract, TcpSerializerFactory, TcpSerializerState,
     TcpSocketSerializer, ThreadsStatistics,
 };
@@ -24,8 +24,7 @@ pub async fn handle_new_connection<
     connection_id: ConnectionId,
     socket_addr: SocketAddr,
     threads_statistics: &Arc<ThreadsStatistics>,
-    max_send_payload_size: usize,
-    send_timeout: Duration,
+    connection_options: TcpConnectionOptions,
     serializer_factory: Arc<TTcpSerializerStateFactory>,
 ) where
     TContract: TcpContract + Send + Sync + 'static,
@@ -44,20 +43,17 @@ pub async fn handle_new_connection<
 
     let socket_reader = SocketReaderTcpStream::new(read_half.into());
 
-    let connection = TcpSocketConnection::new(
+    let connection = TcpSocketConnection::new_with_options(
         master_socket_name,
         Some(write_half.into()),
         connection_id,
         Some(socket_addr.into()),
         logger.clone(),
-        max_send_payload_size,
-        send_timeout,
-        Duration::from_secs(20),
+        connection_options,
         threads_statistics.clone(),
         serializer_factory.create_serializer().await,
         serializer_factory.create_serializer_state().await,
-    )
-    .await;
+    );
 
     let connection = Arc::new(connection);
 
